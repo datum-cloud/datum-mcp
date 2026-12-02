@@ -265,6 +265,9 @@ func (r crudResource) description() string {
 	if r.Note != "" {
 		d += " " + r.Note
 	}
+	if o := omissionFor(r.Group, r.Kind); o != nil {
+		d += " " + o.Note
+	}
 	return d
 }
 
@@ -359,7 +362,7 @@ func (r crudResource) handler(ctx context.Context, _ *mcp.CallToolRequest, in Ro
 		if err != nil {
 			return errResult(err, nil)
 		}
-		return okResult(listEnvelope(list))
+		return okResult(r.listEnvelope(list))
 	case ActionGet:
 		if in.ID == "" {
 			return errResult(fmt.Errorf("invalid params: id is required"), nil)
@@ -368,13 +371,13 @@ func (r crudResource) handler(ctx context.Context, _ *mcp.CallToolRequest, in Ro
 		if err != nil {
 			return errResult(err, nil)
 		}
-		return okResult(api.CleanObject(obj))
+		return okResult(r.clean(obj))
 	case ActionCreate:
 		obj, err := api.CreateObject(ctx, cli, r.Group, r.Kind, r.Namespace, in.Body, writeOpts)
 		if err != nil {
 			return errResult(err, nil)
 		}
-		return okResult(withDryRunNote(api.CleanObject(obj), in.DryRun))
+		return okResult(withDryRunNote(r.clean(obj), in.DryRun))
 	case ActionUpdate:
 		if in.ID == "" {
 			return errResult(fmt.Errorf("invalid params: id is required"), nil)
@@ -387,7 +390,7 @@ func (r crudResource) handler(ctx context.Context, _ *mcp.CallToolRequest, in Ro
 			}
 			return errResult(err, nil)
 		}
-		return okResult(withDryRunNote(api.CleanObject(obj), in.DryRun))
+		return okResult(withDryRunNote(r.clean(obj), in.DryRun))
 	case ActionDelete:
 		if in.ID == "" {
 			return errResult(fmt.Errorf("invalid params: id is required"), nil)
@@ -560,10 +563,15 @@ var crudResources = []crudResource{
 	// (where every one of these lists comes back empty). They are kinds
 	// billing's own viewer role (billing.miloapis.com-viewer) grants together.
 	//
+	// A BillingAccount comes back without its contact details and tax IDs,
+	// through this tool and every other (see omittedByKind).
+	//
 	// PaymentMethod is in that role too and has no tool here on purpose: the
 	// stored resource carries the card's billing address and its AVS/CVC check
 	// results, which billing's own assistant tools summarise away (brand,
-	// last4, expiry). It should arrive as that summary, not as the raw kind.
+	// last4, expiry). It should arrive as that summary, not as the stored
+	// object, and 'resource' can't read it either: it only reads an
+	// organization for a kind that has an organization-scoped tool here.
 	{Tool: "billingaccounts", Group: "billing.miloapis.com", Kind: "BillingAccount", OrgScoped: true, Actions: []Action{ActionList, ActionGet}, Toolset: "billing",
 		Note: "status.phase is Provisioning, Ready, Suspended or Archived, and status.conditions say what is wrong. Which projects bill to an account is in billingaccountbindings."},
 	{Tool: "invoices", Group: "billing.miloapis.com", Kind: "Invoice", OrgScoped: true, Actions: []Action{ActionList, ActionGet}, Toolset: "billing",

@@ -196,7 +196,12 @@ func TestTargetOfAProjectScopedKindIsUnchanged(t *testing.T) {
 type fakeControlPlanes struct {
 	orgs     []string
 	projects []string
+	// projectObjects is what every project's control plane holds; set it
+	// before the call that reads it.
+	projectObjects []ctrlclient.Object
 }
+
+var searchQueryGVK = schema.GroupVersionKind{Group: "search.miloapis.com", Version: "v1alpha1", Kind: "ResourceSearchQuery"}
 
 var billingAccountGVK = schema.GroupVersionKind{Group: "billing.miloapis.com", Version: "v1alpha1", Kind: "BillingAccount"}
 
@@ -209,16 +214,20 @@ func billingObject(gvk schema.GroupVersionKind, namespace, name string) *unstruc
 }
 
 // stubControlPlanes serves orgObjects from every organization's control plane
-// and nothing from any project's, which is how the platform behaves: a
-// project's control plane serves the billing kinds and holds none.
+// and, unless projectObjects is set, nothing from any project's, which is how
+// the platform behaves: a project's control plane serves the billing kinds and
+// holds none.
 func stubControlPlanes(t *testing.T, orgObjects ...ctrlclient.Object) *fakeControlPlanes {
 	t.Helper()
-	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{billingAccountGVK.GroupVersion()})
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{billingAccountGVK.GroupVersion(), searchQueryGVK.GroupVersion()})
 	for _, r := range crudResources {
 		if r.Group == "billing.miloapis.com" {
 			mapper.Add(billingAccountGVK.GroupVersion().WithKind(r.Kind), meta.RESTScopeNamespace)
 		}
 	}
+	// Served by the platform, with no tool here.
+	mapper.Add(billingAccountGVK.GroupVersion().WithKind("PaymentMethod"), meta.RESTScopeNamespace)
+	mapper.Add(searchQueryGVK, meta.RESTScopeRoot)
 	build := func(objs ...ctrlclient.Object) ctrlclient.Client {
 		return fake.NewClientBuilder().WithScheme(runtime.NewScheme()).WithRESTMapper(mapper).WithObjects(objs...).Build()
 	}
@@ -230,7 +239,7 @@ func stubControlPlanes(t *testing.T, orgObjects ...ctrlclient.Object) *fakeContr
 	}
 	newProjectClient = func(_ context.Context, name string) (ctrlclient.Client, error) {
 		seen.projects = append(seen.projects, name)
-		return build(), nil
+		return build(seen.projectObjects...), nil
 	}
 	t.Cleanup(func() { newOrgClient, newProjectClient = prevOrg, prevProject })
 	return seen

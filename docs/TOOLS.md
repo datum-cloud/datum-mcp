@@ -51,6 +51,14 @@ call) to override it.
 - **List** responses: `{ "items": [...], "count": N, "continue": "..." }` (`continue` is `""` when there's no next page).
 - **Get/create/update** responses: the resource with internal-only Kubernetes metadata stripped (`managedFields`,
   `generation`, `creationTimestamp`, `selfLink`). `uid` and `resourceVersion` are preserved.
+- **Fields left out**: a `BillingAccount` never comes back with its contact details (`spec.contactInfo`: name, email,
+  business name, invoice emails, postal address) or tax IDs (`spec.taxIds`), nor the
+  `kubectl.kubernetes.io/last-applied-configuration` annotation that can hold a copy of them. This holds on every tool
+  that can return one: `billingaccounts`, `resource`, and nested whole in another kind's results (a `search` hit
+  carries the resource it found). Each trimmed object carries `"omitted": { "fields": [...], "note": "..." }`, set or
+  not, so "left out" isn't read as "not set"; the note says where a person can see them (the organization's Billing
+  page in the Datum Cloud portal). A nested object is recognised by its own `apiVersion` and `kind`, so a fragment of
+  one isn't: an audit entry for a patch records only the patch, and the activity feed records field changes.
 - **Update** deep-merges `body.spec`: null deletes a field, nested objects merge recursively, arrays/scalars replace
   wholesale. Fields omitted from `body.spec` are untouched.
 - **Errors**: `{ "error": "...", "suggested_action": { "tool": "...", "action": "...", "args": {...} } }`.
@@ -111,7 +119,8 @@ Every `list` action accepts:
   `billing.miloapis.com`/`services.miloapis.com` stay `list`/`get` only here too — this is never a wider door than
   the dedicated tool, whether or not the dedicated toolset is loaded. A billing kind with a dedicated tool
   (`BillingAccount`, `BillingAccountBinding`, `CreditGrant`, `Invoice`) is read from its organization here as well, resolved the same way (see "Billing"
-  below): `org` is accepted for those kinds, `namespace` is ignored, and `org` on any other kind is an error. Other
+  below): `org` is accepted for those kinds, `namespace` is ignored, and `org` on any other kind is an error. A
+  `BillingAccount` is trimmed here exactly as `billingaccounts` trims it. Other
   organization-level kinds aren't reachable through `resource`, which otherwise reads a project's control plane.
   Disable via `DATUM_MCP_DISABLE_TOOLSETS=resource`.
 
@@ -252,7 +261,9 @@ So a session that only ever set a project still works, and `project` on a call m
 not "read this project". What comes back is what the caller's own role in that organization allows; a member who can't
 see billing gets the API's `forbidden` error.
 - `billingaccounts` — `list` | `get`. `status.phase` is `Provisioning`, `Ready`, `Suspended` or `Archived`;
-  `status.conditions` say what is wrong. The resource is returned as stored, contact details and tax IDs included.
+  `status.conditions` say what is wrong. Contact details and tax IDs are left out (see "Fields left out" above): an
+  agent answering a billing question needs the account's state, terms and invoices, not a person's name, email, address
+  or tax registration. Billing's own assistant tools leave out the same.
 - `invoices` — `list` | `get`. `spec.billingAccountRef.name` is the account and `spec.period` what the invoice
   covers; `status` has `number`, `phase` (`Open`, `Paid`, `PastDue`, `Void`), `total`, `amountDue`, `dueDate` and
   `documentUri`, the hosted page to view, download or pay it.
@@ -262,7 +273,9 @@ see billing gets the API's `forbidden` error.
 - `creditgrants` — `list` | `get`. Credit given to a billing account (`spec.amount`, `spec.reason`, `status.phase`,
   `status.expiresAt`), drawn down by usage before anything is charged. The balance left isn't on the resource.
 
-Payment methods, entitlements, charges and arrangements have no tool here. For usage and spend, use `datumctl billing`.
+Payment methods have no tool here on purpose, and `resource` can't read them either: the stored resource carries a
+card's billing address. Entitlements, charges and arrangements have no tool here. For usage and spend, use
+`datumctl billing`.
 
 ## Toolsets
 Every tool outside the core set (organizations, projects, users, domains, apis, context, toolsets) belongs to an optional
