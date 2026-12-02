@@ -17,13 +17,17 @@ import (
 
 	"github.com/datum-cloud/datum-mcp/internal/keyring"
 	"github.com/datum-cloud/datum-mcp/internal/org"
+	"github.com/datum-cloud/datum-mcp/internal/project"
 )
 
 // noActiveState clears the stored active organization and project (the
-// keyring mock is process-global) and the environment that overrides them.
+// keyring mock is process-global) and the environment that overrides them,
+// and clears whatever the test stores again when it ends, so the tests after
+// it start from nothing as well.
 func noActiveState(t *testing.T) {
 	t.Helper()
 	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
 	for _, k := range []string{"DATUM_ORG", "DATUM_PROJECT", "DATUM_TOKEN"} {
 		t.Setenv(k, "")
 	}
@@ -46,8 +50,8 @@ func stubProjectOwners(t *testing.T, owners map[string]string) *[]string {
 	return &asked
 }
 
-// TestResolveScopeOrg covers 'org' > the owner of 'project' > the active
-// organization > the owner of the active project.
+// TestResolveScopeOrg covers 'org' > the owner of 'project' > the session's
+// active organization and active project's owner, which have to agree.
 func TestResolveScopeOrg(t *testing.T) {
 	ctx := context.Background()
 	owners := map[string]string{"proj-a": "org-a", "proj-b": "org-b", "sa-proj": "org-sa"}
@@ -75,12 +79,11 @@ func TestResolveScopeOrg(t *testing.T) {
 		}
 	})
 
-	t.Run("the active organization wins over the active project", func(t *testing.T) {
+	t.Run("only an active organization is used as it is", func(t *testing.T) {
 		noActiveState(t)
 		if err := org.SetActive("stored-org"); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("DATUM_PROJECT", "proj-a")
 		asked := stubProjectOwners(t, owners)
 		got, _, err := resolveScopeOrg(ctx, "", "")
 		if err != nil || got != "stored-org" {
@@ -91,7 +94,83 @@ func TestResolveScopeOrg(t *testing.T) {
 			t.Errorf("expected DATUM_ORG to win over the stored org, got %q", got)
 		}
 		if len(*asked) != 0 {
-			t.Errorf("expected no project lookup with an active organization, got %v", *asked)
+			t.Errorf("expected no project lookup with no active project, got %v", *asked)
+		}
+	})
+
+	t.Run("an active organization and project that agree are used", func(t *testing.T) {
+		noActiveState(t)
+		// Saved by 'organizations' set in whatever case the caller typed.
+		if err := org.SetActive("Org-A"); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("DATUM_PROJECT", "proj-a")
+		asked := stubProjectOwners(t, owners)
+		got, _, err := resolveScopeOrg(ctx, "", "")
+		if err != nil || got != "org-a" {
+			t.Fatalf("expected org-a, as the API names it, got %q err=%v", got, err)
+		}
+		if !reflect.DeepEqual(*asked, []string{"proj-a"}) {
+			t.Errorf("expected the active project's owner to be checked, got %v", *asked)
+		}
+	})
+
+	t.Run("an active organization and project that disagree are refused", func(t *testing.T) {
+		noActiveState(t)
+		if err := org.SetActive("org-b"); err != nil {
+			t.Fatal(err)
+		}
+		if err := project.SetActive("proj-a"); err != nil {
+			t.Fatal(err)
+		}
+		stubProjectOwners(t, owners)
+		got, _, err := resolveScopeOrg(ctx, "", "")
+		if err == nil || got != "" {
+			t.Fatalf("expected no organization to be chosen, got %q err=%v", got, err)
+		}
+		for _, want := range []string{
+			`active organization is "org-b" (organizations set)`,
+			`active project "proj-a" (projects set) belongs to organization "org-a"`,
+			`org="org-a"`, `org="org-b"`, "nothing was read",
+		} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("expected the error to say %q, got: %v", want, err)
+			}
+		}
+		// Naming either on the call settles it.
+		if got, _, err := resolveScopeOrg(ctx, "org-b", ""); err != nil || got != "org-b" {
+			t.Errorf("expected an explicit org to win without a conflict, got %q err=%v", got, err)
+		}
+		if got, _, err := resolveScopeOrg(ctx, "", "proj-a"); err != nil || got != "org-a" {
+			t.Errorf("expected an explicit project to win without a conflict, got %q err=%v", got, err)
+		}
+		// The environment is named as the source when that's where it came from.
+		t.Setenv("DATUM_ORG", "env-org")
+		t.Setenv("DATUM_PROJECT", "proj-b")
+		_, _, err = resolveScopeOrg(ctx, "", "")
+		if err == nil || !strings.Contains(err.Error(), `"env-org" (DATUM_ORG)`) || !strings.Contains(err.Error(), `"proj-b" (DATUM_PROJECT)`) {
+			t.Errorf("expected the conflict to name DATUM_ORG and DATUM_PROJECT, got: %v", err)
+		}
+	})
+
+	t.Run("an active project whose owner can't be read doesn't fall back to the active organization", func(t *testing.T) {
+		noActiveState(t)
+		if err := org.SetActive("org-b"); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("DATUM_PROJECT", "unreadable")
+		stubProjectOwners(t, owners)
+		got, _, err := resolveScopeOrg(ctx, "", "")
+		if err == nil || got != "" {
+			t.Fatalf("expected no organization to be chosen, got %q err=%v", got, err)
+		}
+		for _, want := range []string{"couldn't tell which organization to read", `"org-b"`, `"unreadable"`, "pass 'org'"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("expected the error to say %q, got: %v", want, err)
+			}
+		}
+		if got, _, err := resolveScopeOrg(ctx, "org-b", ""); err != nil || got != "org-b" {
+			t.Errorf("expected an explicit org to still work, got %q err=%v", got, err)
 		}
 	})
 
@@ -416,7 +495,7 @@ func TestOrgScopedToolsSayWhichOrganizationTheyRead(t *testing.T) {
 		if strings.Contains(tool.Description, "Requires an active project") {
 			t.Errorf("%s: an organization-scoped tool mustn't say it needs a project: %s", r.Tool, tool.Description)
 		}
-		for _, want := range []string{"belong to an organization", "'org'", "active organization", "owns the active project"} {
+		for _, want := range []string{"belong to an organization", "'org'", "active organization", "owns the active project", "differ", "fails naming both"} {
 			if !strings.Contains(tool.Description, want) {
 				t.Errorf("%s: expected the description to mention %q, got: %s", r.Tool, want, tool.Description)
 			}
@@ -441,7 +520,127 @@ func TestOrgScopedToolsSayWhichOrganizationTheyRead(t *testing.T) {
 	if _, ok := properties("resource")["org"]; !ok {
 		t.Errorf("expected 'resource' to take 'org', for the organization-scoped kinds it stands in for")
 	}
-	if got := instructions(t); !strings.Contains(got, "Billing belongs to the organization") {
-		t.Errorf("expected the server instructions to say billing is read per organization, got:\n%s", got)
+	got := instructions(t)
+	for _, want := range []string{"Billing belongs to the organization", "differ they read neither"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("expected the server instructions to say %q, got:\n%s", want, got)
+		}
+	}
+}
+
+// The trap this guards against: an organization saved in an earlier session
+// and an active project that belongs to another. Answering from either one
+// returns an organization's invoices to someone asking about the other, with
+// nothing in the response to say so.
+func TestBillingRefusesToGuessBetweenTwoOrganizations(t *testing.T) {
+	noActiveState(t)
+	t.Setenv("DATUM_TOKEN", "test-token")
+	t.Setenv("DATUM_MCP_ENABLE_TOOLSETS", "billing,resource")
+	t.Setenv("DATUM_MCP_DISABLE_TOOLSETS", "")
+	// The active project belongs to A; the saved organization is B.
+	if err := project.SetActive("proj-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := org.SetActive("org-b"); err != nil {
+		t.Fatal(err)
+	}
+	stubProjectOwners(t, map[string]string{"proj-a": "org-a", "proj-b": "org-b"})
+	invoiceGVK := billingAccountGVK.GroupVersion().WithKind("Invoice")
+	seen := stubControlPlanes(t,
+		billingObject(billingAccountGVK, "organization-org-a", "ba-a"),
+		billingObject(billingAccountGVK, "organization-org-b", "ba-b"),
+		billingObject(invoiceGVK, "organization-org-a", "inv-a"),
+		billingObject(invoiceGVK, "organization-org-b", "inv-b"),
+	)
+	cs := connect(t)
+
+	cases := []struct {
+		name, tool string
+		base       map[string]any
+		a, b       string // what organization A and B each hold
+	}{
+		{"billingaccounts", "billingaccounts", nil, "ba-a", "ba-b"},
+		{"invoices", "invoices", nil, "inv-a", "inv-b"},
+		{"resource BillingAccount", "resource", map[string]any{"group": "billing.miloapis.com", "kind": "BillingAccount"}, "ba-a", "ba-b"},
+		{"resource Invoice", "resource", map[string]any{"group": "billing.miloapis.com", "kind": "Invoice", "namespace": "default"}, "inv-a", "inv-b"},
+	}
+	for _, c := range cases {
+		args := func(extra map[string]any) map[string]any {
+			out := map[string]any{}
+			for k, v := range c.base {
+				out[k] = v
+			}
+			for k, v := range extra {
+				out[k] = v
+			}
+			return out
+		}
+		t.Run(c.name, func(t *testing.T) {
+			for _, unqualified := range []map[string]any{{"action": "list"}, {"action": "get", "id": c.b}, {"action": "get", "id": c.a}} {
+				before := len(seen.orgs)
+				text, isErr := guideText(t, cs, c.tool, args(unqualified))
+				if !isErr {
+					t.Fatalf("%v: expected an unqualified call refused, got: %s", unqualified, text)
+				}
+				for _, want := range []string{
+					`active organization is \"org-b\"`, `active project \"proj-a\"`, `belongs to organization \"org-a\"`,
+					`org=\"org-a\"`, `org=\"org-b\"`,
+				} {
+					if !strings.Contains(text, want) {
+						t.Errorf("%v: expected the error to say %s, got: %s", unqualified, want, text)
+					}
+				}
+				for _, name := range []string{c.a, c.b} {
+					if unqualified["id"] != name && strings.Contains(text, name) {
+						t.Errorf("%v: expected neither organization's data, got: %s", unqualified, text)
+					}
+				}
+				if len(seen.orgs) != before {
+					t.Errorf("%v: expected no organization to be read, got %v", unqualified, seen.orgs[before:])
+				}
+			}
+
+			for name, call := range map[string]struct {
+				args map[string]any
+				want string
+			}{
+				"org A":       {map[string]any{"action": "list", "org": "org-a"}, c.a},
+				"org B":       {map[string]any{"action": "list", "org": "org-b"}, c.b},
+				"A's project": {map[string]any{"action": "list", "project": "proj-a"}, c.a},
+				"B's project": {map[string]any{"action": "list", "project": "proj-b"}, c.b},
+			} {
+				text, isErr := guideText(t, cs, c.tool, args(call.args))
+				if isErr {
+					t.Fatalf("%s: unexpected error: %s", name, text)
+				}
+				if got := listedNames(t, text); !reflect.DeepEqual(got, []string{call.want}) {
+					t.Errorf("%s: expected %s alone, got %v", name, call.want, got)
+				}
+			}
+			text, isErr := guideText(t, cs, c.tool, args(map[string]any{"action": "get", "org": "org-a", "id": c.a}))
+			if isErr || !strings.Contains(text, `"namespace": "organization-org-a"`) {
+				t.Errorf("expected an explicit org to get A's own object, got: %s", text)
+			}
+		})
+	}
+
+	// Once the two agree, an unqualified call reads that organization again.
+	if err := org.SetActive("org-a"); err != nil {
+		t.Fatal(err)
+	}
+	text, isErr := guideText(t, cs, "invoices", map[string]any{"action": "list"})
+	if isErr {
+		t.Fatalf("unexpected error once the organization and project agree: %s", text)
+	}
+	if got := listedNames(t, text); !reflect.DeepEqual(got, []string{"inv-a"}) {
+		t.Errorf("expected A's invoice once the session agrees on A, got %v", got)
+	}
+
+	// A project-scoped tool is none of this check's business.
+	if err := org.SetActive("org-b"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := findCrudResource(t, "domains").target(context.Background(), RoutedInput{}); err != nil {
+		t.Errorf("expected a project-scoped tool unaffected by the disagreement, got %v", err)
 	}
 }

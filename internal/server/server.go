@@ -139,31 +139,62 @@ func orgNamespace(org string) string {
 // projectOrganization is api.ProjectOrganization, swappable in tests.
 var projectOrganization = api.ProjectOrganization
 
-// resolveScopeOrg returns the organization an organization-scoped tool reads:
-// 'org', else the organization that owns 'project', else the active
-// organization (DATUM_ORG, then 'organizations' set), else the one that owns
-// the active project. That last step is what lets these tools work in a
-// session that only ever set a project, DATUM_PROJECT and a service account's
-// own project included.
+// resolveScopeOrg returns the organization an organization-scoped tool reads.
+// Named on the call it is 'org', else the organization that owns 'project'.
+// Otherwise it comes from the session, which can hold two answers: the active
+// organization (DATUM_ORG, then 'organizations' set) and the organization that
+// owns the active project. With one of them set, that one is used, so a
+// session that only ever set a project (DATUM_PROJECT and a service account's
+// own project included) still works. With both set they have to agree: an
+// organization saved in an earlier session and a project in another one would
+// otherwise return the wrong organization's invoices with nothing to show for
+// it, so that call fails, names both, and asks for 'org'.
 func resolveScopeOrg(ctx context.Context, orgOverride, projectOverride string) (string, *SuggestedAction, error) {
 	if o := strings.TrimSpace(orgOverride); o != "" {
 		return o, nil, nil
 	}
-	p := strings.TrimSpace(projectOverride)
-	if p == "" {
-		if o := activeOrgOrEmpty(); o != "" {
-			return o, nil, nil
+	if p := strings.TrimSpace(projectOverride); p != "" {
+		o, err := projectOrganization(ctx, p)
+		if err != nil {
+			return "", nil, fmt.Errorf("couldn't find the organization that owns project %q (%w); pass 'org' to name it", p, err)
 		}
-		p, _ = activeProjectOrEmpty(ctx)
+		return o, nil, nil
 	}
-	if p == "" {
+
+	activeOrg := activeOrgOrEmpty()
+	p, projectSource := activeProjectOrEmpty(ctx)
+	switch {
+	case activeOrg == "" && p == "":
 		return "", suggestListOrgs(), fmt.Errorf("no active organization or project set; pass 'org', set DATUM_ORG env, or call organizations action set")
+	case p == "":
+		return activeOrg, nil, nil
 	}
-	o, err := projectOrganization(ctx, p)
-	if err != nil {
+	owner, err := projectOrganization(ctx, p)
+	switch {
+	case err != nil && activeOrg == "":
 		return "", nil, fmt.Errorf("couldn't find the organization that owns project %q (%w); pass 'org' to name it", p, err)
+	case err != nil:
+		// Not the active organization instead: without the project's owner
+		// there's no telling whether the two agree.
+		return "", nil, fmt.Errorf("couldn't tell which organization to read: the active organization is %q (%s), but the "+
+			"organization that owns the active project %q (%s) couldn't be read (%w), so they may not be the same; "+
+			"pass 'org' to name the one you mean", activeOrg, activeOrgSource(), p, projectSource, err)
+	case activeOrg == "" || strings.EqualFold(activeOrg, owner):
+		return owner, nil, nil
 	}
-	return o, nil, nil
+	return "", nil, fmt.Errorf("the active organization and the active project disagree, so nothing was read: the active "+
+		"organization is %q (%s), but the active project %q (%s) belongs to organization %q. Ask which organization is "+
+		"meant if it isn't clear, then repeat the call with org=%q or org=%q",
+		activeOrg, activeOrgSource(), p, projectSource, owner, owner, activeOrg)
+}
+
+// activeOrgSource says where activeOrgOrEmpty's answer came from, in the
+// words activeProjectOrEmpty uses for a project's.
+func activeOrgSource() string {
+	if os.Getenv("DATUM_ORG") != "" {
+		return "DATUM_ORG"
+	}
+	return "organizations set"
 }
 
 // activeOrgOrEmpty mirrors resolveOrgName's precedence (DATUM_ORG env, then
@@ -257,8 +288,8 @@ func (r crudResource) description() string {
 		}
 		d = fmt.Sprintf(
 			"%s %s resources (%s/%s), which belong to an organization, not a project. Reads the organization named by 'org', "+
-				"else the one that owns 'project', else the active organization (DATUM_ORG env or 'organizations' action=set), "+
-				"else the one that owns the active project. Actions: %s.",
+				"else the one that owns 'project', else the active organization or the one that owns the active project: "+
+				"if both are set and differ, the call fails naming both; repeat it with 'org'. Actions: %s.",
 			verb, r.Kind, r.Group, r.Kind, r.actions(),
 		)
 	}

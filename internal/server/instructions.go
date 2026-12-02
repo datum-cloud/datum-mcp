@@ -46,7 +46,8 @@ func serverInstructions(toolsets toolsetSelection) string {
 	var b strings.Builder
 	b.WriteString("Datum Cloud. Start with 'context' {}: it reports what's set up and its next_step says what to call next. " +
 		"Project-scoped tools use DATUM_PROJECT, else the project set with 'projects' action=set, else a service account's own project. " +
-		"Billing belongs to the organization: its tools read the active organization, else the one that owns the active project.\n\n")
+		"Billing belongs to the organization: its tools read the active organization or the one that owns the active project, " +
+		"and when both are set and differ they read neither and ask for 'org'.\n\n")
 	b.WriteString("Toolsets loaded now:\n")
 	if len(on) > 0 {
 		b.WriteString(strings.Join(on, "\n") + "\n")

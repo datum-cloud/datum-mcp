@@ -119,7 +119,8 @@ Every `list` action accepts:
   `billing.miloapis.com`/`services.miloapis.com` stay `list`/`get` only here too — this is never a wider door than
   the dedicated tool, whether or not the dedicated toolset is loaded. A billing kind with a dedicated tool
   (`BillingAccount`, `BillingAccountBinding`, `CreditGrant`, `Invoice`) is read from its organization here as well, resolved the same way (see "Billing"
-  below): `org` is accepted for those kinds, `namespace` is ignored, and `org` on any other kind is an error. A
+  below, including the error when the active organization and active project disagree): `org` is accepted for those
+  kinds, `namespace` is ignored, and `org` on any other kind is an error. A
   `BillingAccount` is trimmed here exactly as `billingaccounts` trims it. Other
   organization-level kinds aren't reachable through `resource`, which otherwise reads a project's control plane.
   Disable via `DATUM_MCP_DISABLE_TOOLSETS=resource`.
@@ -250,12 +251,21 @@ Activity's own read-only query tools, mounted from [activity](https://github.com
 ### Billing (toolset `billing`) — read-only
 Billing belongs to an **organization**, not a project: these kinds live in the organization's control plane, in
 namespace `organization-<org>`. (A project's control plane serves the same kinds and holds none of them, so reading
-one there returns an empty list rather than an error.) Each tool reads one organization, the first of:
+one there returns an empty list rather than an error.) Each tool reads one organization:
 1. `org` on the call;
-2. the organization that owns `project` on the call;
-3. the active organization (`DATUM_ORG`, else the one saved by `organizations` `set`);
-4. the organization that owns the active project (`DATUM_PROJECT`, else `projects` `set`, else a service account's
-   own project).
+2. else the organization that owns `project` on the call;
+3. else whatever the session says, which can be two things: the active organization (`DATUM_ORG`, else the one saved
+   by `organizations` `set`) and the organization that owns the active project (`DATUM_PROJECT`, else `projects`
+   `set`, else a service account's own project). With one of them set, that one is read. With both set they have to
+   name the same organization.
+
+A session where they differ (an organization saved in an earlier session, say, and `DATUM_PROJECT` pointing at a
+project in another) gets an error instead of either organization's data: it names the active organization, the active
+project and the organization that project belongs to, says where each came from, and asks for the call to be repeated
+with `org`. Guessing would hand one organization's invoices to someone asking about the other, with nothing in the
+response to show it. The same holds when the active project's owner can't be read while an organization is active:
+the call fails rather than falling back to the organization. `org` or `project` on the call always wins and never
+conflicts.
 
 So a session that only ever set a project still works, and `project` on a call means "this project's organization",
 not "read this project". What comes back is what the caller's own role in that organization allows; a member who can't

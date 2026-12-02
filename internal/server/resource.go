@@ -14,8 +14,8 @@ const resourceToolDescription = "Generic escape hatch for any Datum-managed reso
 	"Gateway API groups are reachable here; everything else (core Kubernetes machinery, RBAC, admission webhooks, etc.) " +
 	"is refused. iam.miloapis.com, billing.miloapis.com, and services.miloapis.com are reachable read-only (list|get) " +
 	"only, same as their dedicated tools, regardless of toolset configuration. A billing kind with a dedicated tool " +
-	"(BillingAccount, BillingAccountBinding, CreditGrant, Invoice) belongs to an organization and is read from it exactly as that tool does: pass 'org' or " +
-	"rely on the active one, and 'namespace' is ignored. Same shape as every other resource tool " +
+	"(BillingAccount, BillingAccountBinding, CreditGrant, Invoice) belongs to an organization and is read from it exactly as that tool does: pass 'org', or " +
+	"rely on the active organization and project (the call fails if they point at different ones), and 'namespace' is ignored. Same shape as every other resource tool " +
 	"otherwise: actions list|get|create|update|delete, fields " +
 	"project/id/body/limit/continue/labelSelector/fieldSelector/dryRun/resourceVersion. Can itself be disabled via " +
 	"DATUM_MCP_DISABLE_TOOLSETS=resource."
