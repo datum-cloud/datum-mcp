@@ -25,7 +25,7 @@ installation and quick start.
 - `DATUM_TOKEN` (override bearer token; skips login)
 - `DATUM_VERBOSE` (`true` to print verbose auth logs)
 - `DATUM_USER_ID` (override user subject; otherwise the `DATUM_TOKEN` user as the API reports it, else stored credentials)
-- `DATUM_ORG` (active organization for project listing)
+- `DATUM_ORG` (active organization, for project listing and the organization-scoped `billing` tools)
 - `DATUM_PROJECT` (active project for every project-scoped tool; wins over one saved by `projects set`)
 - `DATUM_MCP_ENABLE_TOOLSETS` (comma-separated toolsets loaded at startup, e.g. `dns`, or `all`; unset means `alb,dns,network`; see "Toolsets" below)
 - `DATUM_MCP_DISABLE_TOOLSETS` (comma-separated toolsets that can't be loaded at all, e.g. `billing,iam`; see "Toolsets" below)
@@ -51,6 +51,14 @@ call) to override it.
 - **List** responses: `{ "items": [...], "count": N, "continue": "..." }` (`continue` is `""` when there's no next page).
 - **Get/create/update** responses: the resource with internal-only Kubernetes metadata stripped (`managedFields`,
   `generation`, `creationTimestamp`, `selfLink`). `uid` and `resourceVersion` are preserved.
+- **Fields left out**: a `BillingAccount` never comes back with its contact details (`spec.contactInfo`: name, email,
+  business name, invoice emails, postal address) or tax IDs (`spec.taxIds`), nor the
+  `kubectl.kubernetes.io/last-applied-configuration` annotation that can hold a copy of them. This holds on every tool
+  that can return one: `billingaccounts`, `resource`, and nested whole in another kind's results (a `search` hit
+  carries the resource it found). Each trimmed object carries `"omitted": { "fields": [...], "note": "..." }`, set or
+  not, so "left out" isn't read as "not set"; the note says where a person can see them (the organization's Billing
+  page in the Datum Cloud portal). A nested object is recognised by its own `apiVersion` and `kind`, so a fragment of
+  one isn't: an audit entry for a patch records only the patch, and the activity feed records field changes.
 - **Update** deep-merges `body.spec`: null deletes a field, nested objects merge recursively, arrays/scalars replace
   wholesale. Fields omitted from `body.spec` are untouched.
 - **Errors**: `{ "error": "...", "suggested_action": { "tool": "...", "action": "...", "args": {...} } }`.
@@ -109,7 +117,13 @@ Every `list` action accepts:
   from the dedicated registration, so `ipclasses` and `dnszoneclasses` stay `list`/`get`, `ipallocations` keeps
   `delete` but not `create`/`update`, and `projects` keeps `list`/`get`/`create`. `iam.miloapis.com`/
   `billing.miloapis.com`/`services.miloapis.com` stay `list`/`get` only here too — this is never a wider door than
-  the dedicated tool, whether or not the dedicated toolset is loaded. Disable via `DATUM_MCP_DISABLE_TOOLSETS=resource`.
+  the dedicated tool, whether or not the dedicated toolset is loaded. A billing kind with a dedicated tool
+  (`BillingAccount`, `BillingAccountBinding`, `CreditGrant`, `Invoice`) is read from its organization here as well, resolved the same way (see "Billing"
+  below, including the error when the active organization and active project disagree): `org` is accepted for those
+  kinds, `namespace` is ignored, and `org` on any other kind is an error. A
+  `BillingAccount` is trimmed here exactly as `billingaccounts` trims it. Other
+  organization-level kinds aren't reachable through `resource`, which otherwise reads a project's control plane.
+  Disable via `DATUM_MCP_DISABLE_TOOLSETS=resource`.
 
 ### Application Load Balancers (toolset `alb`)
 An Application Load Balancer is an `HTTPProxy` plus what's attached to it (hostnames and their domains, origins,
@@ -235,7 +249,43 @@ Activity's own read-only query tools, mounted from [activity](https://github.com
   `datumctl services enable` does). No update/delete.
 
 ### Billing (toolset `billing`) — read-only
-- `billingaccounts`, `invoices` — `list` | `get`. Namespaced.
+Billing belongs to an **organization**, not a project: these kinds live in the organization's control plane, in
+namespace `organization-<org>`. (A project's control plane serves the same kinds and holds none of them, so reading
+one there returns an empty list rather than an error.) Each tool reads one organization:
+1. `org` on the call;
+2. else the organization that owns `project` on the call;
+3. else whatever the session says, which can be two things: the active organization (`DATUM_ORG`, else the one saved
+   by `organizations` `set`) and the organization that owns the active project (`DATUM_PROJECT`, else `projects`
+   `set`, else a service account's own project). With one of them set, that one is read. With both set they have to
+   name the same organization.
+
+A session where they differ (an organization saved in an earlier session, say, and `DATUM_PROJECT` pointing at a
+project in another) gets an error instead of either organization's data: it names the active organization, the active
+project and the organization that project belongs to, says where each came from, and asks for the call to be repeated
+with `org`. Guessing would hand one organization's invoices to someone asking about the other, with nothing in the
+response to show it. The same holds when the active project's owner can't be read while an organization is active:
+the call fails rather than falling back to the organization. `org` or `project` on the call always wins and never
+conflicts.
+
+So a session that only ever set a project still works, and `project` on a call means "this project's organization",
+not "read this project". What comes back is what the caller's own role in that organization allows; a member who can't
+see billing gets the API's `forbidden` error.
+- `billingaccounts` — `list` | `get`. `status.phase` is `Provisioning`, `Ready`, `Suspended` or `Archived`;
+  `status.conditions` say what is wrong. Contact details and tax IDs are left out (see "Fields left out" above): an
+  agent answering a billing question needs the account's state, terms and invoices, not a person's name, email, address
+  or tax registration. Billing's own assistant tools leave out the same.
+- `invoices` — `list` | `get`. `spec.billingAccountRef.name` is the account and `spec.period` what the invoice
+  covers; `status` has `number`, `phase` (`Open`, `Paid`, `PastDue`, `Void`), `total`, `amountDue`, `dueDate` and
+  `documentUri`, the hosted page to view, download or pay it.
+- `billingaccountbindings` — `list` | `get`. One binding says `spec.projectRef.name` bills to
+  `spec.billingAccountRef.name`. Re-binding a project creates a new binding: the one whose `status.phase` is `Active`
+  is in force, and `Superseded` ones are history.
+- `creditgrants` — `list` | `get`. Credit given to a billing account (`spec.amount`, `spec.reason`, `status.phase`,
+  `status.expiresAt`), drawn down by usage before anything is charged. The balance left isn't on the resource.
+
+Payment methods have no tool here on purpose, and `resource` can't read them either: the stored resource carries a
+card's billing address. Entitlements, charges and arrangements have no tool here. For usage and spend, use
+`datumctl billing`.
 
 ## Toolsets
 Every tool outside the core set (organizations, projects, users, domains, apis, context, toolsets) belongs to an optional
@@ -243,7 +293,7 @@ toolset: `activity`, `alb`, `billing`, `compute`, `dns`, `iam`, `ipam`, `network
 `vpc`. A service's write tools share its toolset with its agent tools, so one name covers the whole service (e.g.
 `dns` is `dnszones`/`dnsrecordsets`/`dnszoneclasses` plus every `dns_*` tool and `dns-*` prompt).
 
-Only `alb`, `dns` and `network` are loaded at startup by default: 39 tools instead of the 75 with everything. The rest load
+Only `alb`, `dns` and `network` are loaded at startup by default: 44 tools instead of the 83 with everything. The rest load
 mid-session: the `toolsets` tool (`action: "load"`, `names: ["compute"]`) registers a toolset's tools, guide and prompts on
 the running server, and the client is sent `notifications/tools/list_changed` so it picks them up without a restart.
 The `toolsets` tool's description lists every toolset not loaded yet, with what it covers. In http mode one server

@@ -18,7 +18,7 @@ var toolsetSummaries = map[string]string{
 	"search":   "search for resources across the platform by kind, name and project",
 	"iam":      "roles and policy bindings",
 	"services": "services and service entitlements",
-	"billing":  "billing accounts and invoices",
+	"billing":  "an organization's billing accounts, invoices, project bindings and credit grants, read-only",
 	"resource": "the generic 'resource' tool, for kinds without a dedicated tool",
 }
 
@@ -45,7 +45,9 @@ func serverInstructions(toolsets toolsetSelection) string {
 	}
 	var b strings.Builder
 	b.WriteString("Datum Cloud. Start with 'context' {}: it reports what's set up and its next_step says what to call next. " +
-		"Project-scoped tools use DATUM_PROJECT, else the project set with 'projects' action=set, else a service account's own project.\n\n")
+		"Project-scoped tools use DATUM_PROJECT, else the project set with 'projects' action=set, else a service account's own project. " +
+		"Billing belongs to the organization: its tools read the active organization or the one that owns the active project, " +
+		"and when both are set and differ they read neither and ask for 'org'.\n\n")
 	b.WriteString("Toolsets loaded now:\n")
 	if len(on) > 0 {
 		b.WriteString(strings.Join(on, "\n") + "\n")

@@ -102,6 +102,40 @@ func getProject(ctx context.Context, cli *http.Client, host, name string) error 
 	return doJSON(cli, req, nil)
 }
 
+// ProjectOrganization returns the organization that owns a project, read from
+// the project itself (spec.ownerRef), so it needs no organization to be known
+// first. Failures to fetch the project are *apierrors.StatusError, as with
+// GetProject.
+func ProjectOrganization(ctx context.Context, name string) (string, error) {
+	cli, host, err := newPrefixedHTTPClient(ctx, "")
+	if err != nil {
+		return "", err
+	}
+	return projectOrganization(ctx, cli, host, name)
+}
+
+func projectOrganization(ctx context.Context, cli *http.Client, host, name string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, host+"/apis/resourcemanager.miloapis.com/v1alpha1/projects/"+url.PathEscape(name), nil)
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Spec struct {
+			OwnerRef struct {
+				Kind string `json:"kind"`
+				Name string `json:"name"`
+			} `json:"ownerRef"`
+		} `json:"spec"`
+	}
+	if err := doJSON(cli, req, &out); err != nil {
+		return "", err
+	}
+	if out.Spec.OwnerRef.Kind != "Organization" || out.Spec.OwnerRef.Name == "" {
+		return "", fmt.Errorf("project %q has no owning organization", name)
+	}
+	return out.Spec.OwnerRef.Name, nil
+}
+
 // doJSON sends req and decodes a 2xx response into out (when non-nil). Any
 // other status comes back as an *apierrors.StatusError built from the
 // response's own Status body, so callers can classify it the same way as an
