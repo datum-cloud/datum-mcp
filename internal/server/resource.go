@@ -13,7 +13,9 @@ const resourceToolDescription = "Generic escape hatch for any Datum-managed reso
 	"kind's group, and whether it's namespaced, before calling this. Only datumapis.com/miloapis.com groups and the " +
 	"Gateway API groups are reachable here; everything else (core Kubernetes machinery, RBAC, admission webhooks, etc.) " +
 	"is refused. iam.miloapis.com, billing.miloapis.com, and services.miloapis.com are reachable read-only (list|get) " +
-	"only, same as their dedicated tools, regardless of toolset configuration. Same shape as every other resource tool " +
+	"only, same as their dedicated tools, regardless of toolset configuration. A billing kind with a dedicated tool " +
+	"(BillingAccount, Invoice) belongs to an organization and is read from it exactly as that tool does: pass 'org' or " +
+	"rely on the active one, and 'namespace' is ignored. Same shape as every other resource tool " +
 	"otherwise: actions list|get|create|update|delete, fields " +
 	"project/id/body/limit/continue/labelSelector/fieldSelector/dryRun/resourceVersion. Can itself be disabled via " +
 	"DATUM_MCP_DISABLE_TOOLSETS=resource."
@@ -69,6 +71,22 @@ func buildDedicatedKindActions(resources []crudResource) map[string][]Action {
 	}
 	for key, actions := range nonCrudDedicatedKinds {
 		m[key] = append(m[key], actions...)
+	}
+	return m
+}
+
+// orgScopedKinds are the kinds whose dedicated tool reads an organization
+// rather than a project. 'resource' reads them the same way: sent to a
+// project's control plane, as every other kind is, a list of one comes back
+// empty rather than failing, which reads as "there are none".
+var orgScopedKinds = buildOrgScopedKinds(crudResources)
+
+func buildOrgScopedKinds(resources []crudResource) map[string]bool {
+	m := map[string]bool{}
+	for _, r := range resources {
+		if r.OrgScoped {
+			m[kindKey(r.Group, r.Kind)] = true
+		}
 	}
 	return m
 }
@@ -138,6 +156,7 @@ func toolResource(ctx context.Context, _ *mcp.CallToolRequest, in GenericResourc
 		)
 	}
 	r := crudResource{Tool: "resource", Group: group, Kind: kind, Namespace: strings.TrimSpace(in.Namespace)}
+	r.OrgScoped = orgScopedKinds[kindKey(group, kind)]
 	if capped := genericResourceActions(group, kind); len(capped) > 0 {
 		r.Actions = capped
 	}

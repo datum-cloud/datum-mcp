@@ -20,6 +20,7 @@ import (
 	"github.com/datum-cloud/datum-mcp/internal/org"
 	"github.com/datum-cloud/datum-mcp/internal/project"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 type Action string
@@ -63,6 +64,9 @@ func listEnvelope(list *unstructured.UnstructuredList) map[string]any {
 type RoutedInput struct {
 	// Optional per-request project override; if empty, uses the active project.
 	Project string `json:"project,omitempty" jsonschema:"Optional project id; overrides the active project."`
+	// Org applies to organization-scoped kinds only (crudResource.OrgScoped);
+	// every other tool's schema leaves it out.
+	Org string `json:"org,omitempty" jsonschema:"Optional organization id, for organization-scoped kinds (billing) only; overrides the active organization."`
 	// Action: one of list|get|create|update|delete (or list|get for read-only resources).
 	Action Action `json:"action" jsonschema:"The operation to perform."`
 	// ID required for get/update/delete
@@ -126,6 +130,42 @@ func resolveOrgName(override string) (string, error) {
 	return "", fmt.Errorf("no active organization set; set DATUM_ORG env, pass 'org', or call organizations action set")
 }
 
+// orgNamespace is the namespace an organization's own resources live in, on
+// that organization's control plane: its memberships and its billing.
+func orgNamespace(org string) string {
+	return "organization-" + org
+}
+
+// projectOrganization is api.ProjectOrganization, swappable in tests.
+var projectOrganization = api.ProjectOrganization
+
+// resolveScopeOrg returns the organization an organization-scoped tool reads:
+// 'org', else the organization that owns 'project', else the active
+// organization (DATUM_ORG, then 'organizations' set), else the one that owns
+// the active project. That last step is what lets these tools work in a
+// session that only ever set a project, DATUM_PROJECT and a service account's
+// own project included.
+func resolveScopeOrg(ctx context.Context, orgOverride, projectOverride string) (string, *SuggestedAction, error) {
+	if o := strings.TrimSpace(orgOverride); o != "" {
+		return o, nil, nil
+	}
+	p := strings.TrimSpace(projectOverride)
+	if p == "" {
+		if o := activeOrgOrEmpty(); o != "" {
+			return o, nil, nil
+		}
+		p, _ = activeProjectOrEmpty(ctx)
+	}
+	if p == "" {
+		return "", suggestListOrgs(), fmt.Errorf("no active organization or project set; pass 'org', set DATUM_ORG env, or call organizations action set")
+	}
+	o, err := projectOrganization(ctx, p)
+	if err != nil {
+		return "", nil, fmt.Errorf("couldn't find the organization that owns project %q (%w); pass 'org' to name it", p, err)
+	}
+	return o, nil, nil
+}
+
 // activeOrgOrEmpty mirrors resolveOrgName's precedence (DATUM_ORG env, then
 // the persisted active org) but never errors, returning "" when unset. Used
 // by the 'context' tool, which reports state rather than requiring it.
@@ -149,6 +189,12 @@ type crudResource struct {
 	Group     string
 	Kind      string
 	Namespace string // "" for cluster-scoped resources
+	// OrgScoped marks a kind that belongs to an organization rather than a
+	// project (billing): it's read from the organization's control plane, in
+	// the organization's own namespace (see orgNamespace), so Namespace is
+	// unused. A project's control plane serves these kinds too, but holds
+	// none of them: reading one there returns an empty list, not an error.
+	OrgScoped bool
 	Note      string // optional extra sentence appended to the tool description
 	// Actions restricts which actions this tool supports. Leaving it nil
 	// means the full list|get|create|update|delete set; some resources are
@@ -204,6 +250,18 @@ func (r crudResource) description() string {
 			"Typical sequence: organizations set -> projects set -> %s list, then get/create/update/delete. Actions: %s.",
 		r.Kind, r.Group, r.Kind, r.Tool, r.actions(),
 	)
+	if r.OrgScoped {
+		verb := "Manage"
+		if r.readOnly() {
+			verb = "Read"
+		}
+		d = fmt.Sprintf(
+			"%s %s resources (%s/%s), which belong to an organization, not a project. Reads the organization named by 'org', "+
+				"else the one that owns 'project', else the active organization (DATUM_ORG env or 'organizations' action=set), "+
+				"else the one that owns the active project. Actions: %s.",
+			verb, r.Kind, r.Group, r.Kind, r.actions(),
+		)
+	}
 	if r.Note != "" {
 		d += " " + r.Note
 	}
@@ -224,10 +282,21 @@ func (r crudResource) inputSchema() (*jsonschema.Schema, error) {
 		"body":            !writes,
 		"dryRun":          !writes && !r.allows(ActionDelete),
 		"resourceVersion": !r.allows(ActionUpdate) && !r.allows(ActionDelete),
+		"org":             !r.OrgScoped,
 	}
 	for field, drop := range unused {
 		if drop {
 			delete(s.Properties, field)
+		}
+	}
+	if r.OrgScoped {
+		// The shared wording says a project overrides the active project,
+		// which isn't what it does here.
+		if p := s.Properties["project"]; p != nil {
+			p.Description = "Optional project id; the organization that owns it is read. Ignored when 'org' is passed."
+		}
+		if o := s.Properties["org"]; o != nil {
+			o.Description = "Optional organization id; overrides the active organization."
 		}
 	}
 	return s, nil
@@ -272,14 +341,17 @@ func (r crudResource) handler(ctx context.Context, _ *mcp.CallToolRequest, in Ro
 	if _, err := auth.EnsureAuth(ctx); err != nil {
 		return errResult(err, nil)
 	}
-	p, err := resolveProjectName(ctx, in.Project)
+	target, suggestion, err := r.target(ctx, in)
 	if err != nil {
-		return errResult(err, suggestListProjects())
+		return errResult(err, suggestion)
 	}
-	cli, err := api.NewProjectControlPlaneClient(ctx, p)
+	cli, err := target.client(ctx)
 	if err != nil {
 		return errResult(err, nil)
 	}
+	// Everything below addresses the namespace the target resolved, which for
+	// an organization-scoped kind isn't r.Namespace.
+	r.Namespace = target.Namespace
 	writeOpts := api.WriteOptions{DryRun: in.DryRun, ExpectedResourceVersion: in.ResourceVersion}
 	switch action {
 	case ActionList:
@@ -333,6 +405,50 @@ func (r crudResource) handler(ctx context.Context, _ *mcp.CallToolRequest, in Ro
 		// that isn't one of these five. Kept as a defensive fallback.
 		return errResult(fmt.Errorf("unsupported %s action: %s", r.Tool, in.Action), r.suggestValidAction())
 	}
+}
+
+// callTarget is where one call is sent: a project's control plane, or an
+// organization's for an organization-scoped kind, and the namespace in it.
+type callTarget struct {
+	Org       string
+	Project   string
+	Namespace string
+}
+
+// The control plane clients a callTarget builds, swappable in tests.
+var (
+	newOrgClient     = api.NewOrgControlPlaneClient
+	newProjectClient = api.NewProjectControlPlaneClient
+)
+
+func (t callTarget) client(ctx context.Context) (ctrlclient.Client, error) {
+	if t.Org != "" {
+		return newOrgClient(ctx, t.Org)
+	}
+	return newProjectClient(ctx, t.Project)
+}
+
+// target resolves where r's calls go for this input, with the recovery step
+// to suggest when it can't.
+func (r crudResource) target(ctx context.Context, in RoutedInput) (callTarget, *SuggestedAction, error) {
+	if r.OrgScoped {
+		o, suggestion, err := resolveScopeOrg(ctx, in.Org, in.Project)
+		if err != nil {
+			return callTarget{}, suggestion, err
+		}
+		return callTarget{Org: o, Namespace: orgNamespace(o)}, nil, nil
+	}
+	// Only reachable through 'resource': a project-scoped tool's own schema
+	// has no 'org'. Refused rather than ignored, so a caller who meant an
+	// organization isn't answered from a project.
+	if strings.TrimSpace(in.Org) != "" {
+		return callTarget{}, nil, fmt.Errorf("invalid params: 'org' only applies to organization-scoped kinds; %s is read from a project", r.Kind)
+	}
+	p, err := resolveProjectName(ctx, in.Project)
+	if err != nil {
+		return callTarget{}, suggestListProjects(), err
+	}
+	return callTarget{Project: p, Namespace: r.Namespace}, nil, nil
 }
 
 // withDryRunNote tags a successful write response as hypothetical when the
@@ -439,8 +555,14 @@ var crudResources = []crudResource{
 			"No 'update'/'delete': removing a project's access to a service isn't something to expose generically here."},
 
 	// Billing (toolset "billing"), read-only: reporting, not configuration.
-	{Tool: "billingaccounts", Group: "billing.miloapis.com", Kind: "BillingAccount", Namespace: "default", Actions: []Action{ActionList, ActionGet}, Toolset: "billing"},
-	{Tool: "invoices", Group: "billing.miloapis.com", Kind: "Invoice", Namespace: "default", Actions: []Action{ActionList, ActionGet}, Toolset: "billing"},
+	// Billing belongs to an organization: these kinds live in its control
+	// plane, in namespace organization-<org>, never in a project's "default"
+	// (where every one of these lists comes back empty).
+	{Tool: "billingaccounts", Group: "billing.miloapis.com", Kind: "BillingAccount", OrgScoped: true, Actions: []Action{ActionList, ActionGet}, Toolset: "billing",
+		Note: "status.phase is Provisioning, Ready, Suspended or Archived, and status.conditions say what is wrong."},
+	{Tool: "invoices", Group: "billing.miloapis.com", Kind: "Invoice", OrgScoped: true, Actions: []Action{ActionList, ActionGet}, Toolset: "billing",
+		Note: "spec.billingAccountRef.name is the account and spec.period what it covers; status has number, phase (Open, Paid, PastDue or Void), " +
+			"total, amountDue, dueDate and documentUri, the hosted page to view, download or pay it."},
 }
 
 // toolsetSelection is which optional toolsets this server has.
@@ -682,7 +804,7 @@ func toolUsers(ctx context.Context, _ *mcp.CallToolRequest, in UsersInput) (*mcp
 	}
 	switch a {
 	case "list":
-		list, err := api.FetchList(ctx, cli, "resourcemanager.miloapis.com", "OrganizationMembership", "organization-"+orgName, in.ListParams.toAPIOptions())
+		list, err := api.FetchList(ctx, cli, "resourcemanager.miloapis.com", "OrganizationMembership", orgNamespace(orgName), in.ListParams.toAPIOptions())
 		if err != nil {
 			return errResult(err, nil)
 		}

@@ -133,6 +133,7 @@ func TestCrudInputSchemasCarryOnlyTheirActionsFields(t *testing.T) {
 				"id":              true,
 				"project":         true,
 				"limit":           true,
+				"org":             r.OrgScoped,
 			}
 			for field, present := range want {
 				if _, ok := schema.Properties[field]; ok != present {
@@ -157,9 +158,14 @@ func TestCrudInputSchemasCarryOnlyTheirActionsFields(t *testing.T) {
 // the wire, most of it each tool's output schema repeating the load balancer
 // view). They replace the model writing httpproxies spec.rules by hand, which
 // dropped Force HTTPS and misplaced a Host override on a live load balancer.
+//
+// Raised again (the list stood at 99,991 bytes) for the billing tools reading
+// an organization rather than a project: about 1.2K for the 'org' input and
+// for descriptions that say which organization is read and what the fields
+// mean. Billing isn't loaded by default, so defaultVisibleBudget is unchanged.
 const (
-	visibleBudget = 100_000 // bytes; ~3.9 bytes/token
-	wireBudget    = 162_000
+	visibleBudget = 102_000 // bytes; ~3.9 bytes/token
+	wireBudget    = 164_000
 )
 
 func TestToolListStaysWithinBudget(t *testing.T) {

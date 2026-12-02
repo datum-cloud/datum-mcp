@@ -56,6 +56,36 @@ func TestWhoAmIReadsSelfSubjectReview(t *testing.T) {
 	}
 }
 
+func TestProjectOrganizationReadsTheOwnerRef(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/apis/resourcemanager.miloapis.com/v1alpha1/projects/owned":
+			_, _ = io.WriteString(w, `{"kind":"Project","metadata":{"name":"owned"},"spec":{"ownerRef":{"kind":"Organization","name":"acme"}}}`)
+		case "/apis/resourcemanager.miloapis.com/v1alpha1/projects/orphan":
+			_, _ = io.WriteString(w, `{"kind":"Project","metadata":{"name":"orphan"},"spec":{}}`)
+		case "/apis/resourcemanager.miloapis.com/v1alpha1/projects/foldered":
+			_, _ = io.WriteString(w, `{"kind":"Project","metadata":{"name":"foldered"},"spec":{"ownerRef":{"kind":"Folder","name":"f1"}}}`)
+		default:
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer srv.Close()
+	ctx := context.Background()
+
+	if got, err := projectOrganization(ctx, srv.Client(), srv.URL, "owned"); err != nil || got != "acme" {
+		t.Errorf("expected the owning organization acme, got %q err=%v", got, err)
+	}
+	for _, name := range []string{"orphan", "foldered"} {
+		if got, err := projectOrganization(ctx, srv.Client(), srv.URL, name); err == nil || !strings.Contains(err.Error(), "no owning organization") {
+			t.Errorf("%s: expected a no-owning-organization error, got %q err=%v", name, got, err)
+		}
+	}
+	if _, err := projectOrganization(ctx, srv.Client(), srv.URL, "other"); !apierrors.IsForbidden(err) {
+		t.Errorf("expected a 403 to classify as Forbidden, got %v", err)
+	}
+}
+
 func TestGetProjectClassifiesFailures(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

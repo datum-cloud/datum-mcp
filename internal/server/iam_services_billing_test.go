@@ -59,12 +59,20 @@ func TestServicesResourcesRegistered(t *testing.T) {
 }
 
 func TestBillingResourcesRegistered(t *testing.T) {
-	cases := []string{"billingaccounts", "invoices"}
-	for _, tool := range cases {
+	cases := map[string]string{
+		"billingaccounts": "BillingAccount",
+		"invoices":        "Invoice",
+	}
+	for tool, kind := range cases {
 		t.Run(tool, func(t *testing.T) {
 			r := findCrudResource(t, tool)
-			if r.Group != "billing.miloapis.com" || r.Namespace != "default" {
+			if r.Group != "billing.miloapis.com" || r.Kind != kind {
 				t.Errorf("unexpected shape: %+v", r)
+			}
+			// Billing belongs to an organization: a project's "default"
+			// namespace serves these kinds and holds none of them.
+			if !r.OrgScoped || r.Namespace != "" {
+				t.Errorf("expected an organization-scoped kind with no fixed namespace, got %+v", r)
 			}
 			if r.actions() != "list|get" {
 				t.Errorf("expected read-only, got %q", r.actions())
@@ -73,5 +81,16 @@ func TestBillingResourcesRegistered(t *testing.T) {
 				t.Errorf("expected Toolset 'billing', got %q", r.Toolset)
 			}
 		})
+	}
+	for _, r := range crudResources {
+		if r.Toolset != "billing" {
+			continue
+		}
+		if cases[r.Tool] == "" {
+			t.Errorf("billing tool %q isn't covered by this test", r.Tool)
+		}
+		if !r.readOnly() {
+			t.Errorf("%s: the billing toolset is read-only, got actions %q", r.Tool, r.actions())
+		}
 	}
 }

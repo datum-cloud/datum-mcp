@@ -25,7 +25,7 @@ installation and quick start.
 - `DATUM_TOKEN` (override bearer token; skips login)
 - `DATUM_VERBOSE` (`true` to print verbose auth logs)
 - `DATUM_USER_ID` (override user subject; otherwise the `DATUM_TOKEN` user as the API reports it, else stored credentials)
-- `DATUM_ORG` (active organization for project listing)
+- `DATUM_ORG` (active organization, for project listing and the organization-scoped `billing` tools)
 - `DATUM_PROJECT` (active project for every project-scoped tool; wins over one saved by `projects set`)
 - `DATUM_MCP_ENABLE_TOOLSETS` (comma-separated toolsets loaded at startup, e.g. `dns`, or `all`; unset means `alb,dns,network`; see "Toolsets" below)
 - `DATUM_MCP_DISABLE_TOOLSETS` (comma-separated toolsets that can't be loaded at all, e.g. `billing,iam`; see "Toolsets" below)
@@ -109,7 +109,11 @@ Every `list` action accepts:
   from the dedicated registration, so `ipclasses` and `dnszoneclasses` stay `list`/`get`, `ipallocations` keeps
   `delete` but not `create`/`update`, and `projects` keeps `list`/`get`/`create`. `iam.miloapis.com`/
   `billing.miloapis.com`/`services.miloapis.com` stay `list`/`get` only here too — this is never a wider door than
-  the dedicated tool, whether or not the dedicated toolset is loaded. Disable via `DATUM_MCP_DISABLE_TOOLSETS=resource`.
+  the dedicated tool, whether or not the dedicated toolset is loaded. A billing kind with a dedicated tool
+  (`BillingAccount`, `Invoice`) is read from its organization here as well, resolved the same way (see "Billing"
+  below): `org` is accepted for those kinds, `namespace` is ignored, and `org` on any other kind is an error. Other
+  organization-level kinds aren't reachable through `resource`, which otherwise reads a project's control plane.
+  Disable via `DATUM_MCP_DISABLE_TOOLSETS=resource`.
 
 ### Application Load Balancers (toolset `alb`)
 An Application Load Balancer is an `HTTPProxy` plus what's attached to it (hostnames and their domains, origins,
@@ -235,7 +239,23 @@ Activity's own read-only query tools, mounted from [activity](https://github.com
   `datumctl services enable` does). No update/delete.
 
 ### Billing (toolset `billing`) — read-only
-- `billingaccounts`, `invoices` — `list` | `get`. Namespaced.
+Billing belongs to an **organization**, not a project: these kinds live in the organization's control plane, in
+namespace `organization-<org>`. (A project's control plane serves the same kinds and holds none of them, so reading
+one there returns an empty list rather than an error.) Each tool reads one organization, the first of:
+1. `org` on the call;
+2. the organization that owns `project` on the call;
+3. the active organization (`DATUM_ORG`, else the one saved by `organizations` `set`);
+4. the organization that owns the active project (`DATUM_PROJECT`, else `projects` `set`, else a service account's
+   own project).
+
+So a session that only ever set a project still works, and `project` on a call means "this project's organization",
+not "read this project". What comes back is what the caller's own role in that organization allows; a member who can't
+see billing gets the API's `forbidden` error.
+- `billingaccounts` — `list` | `get`. `status.phase` is `Provisioning`, `Ready`, `Suspended` or `Archived`;
+  `status.conditions` say what is wrong. The resource is returned as stored, contact details and tax IDs included.
+- `invoices` — `list` | `get`. `spec.billingAccountRef.name` is the account and `spec.period` what the invoice
+  covers; `status` has `number`, `phase` (`Open`, `Paid`, `PastDue`, `Void`), `total`, `amountDue`, `dueDate` and
+  `documentUri`, the hosted page to view, download or pay it.
 
 ## Toolsets
 Every tool outside the core set (organizations, projects, users, domains, apis, context, toolsets) belongs to an optional
