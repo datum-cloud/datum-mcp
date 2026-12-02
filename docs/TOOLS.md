@@ -110,7 +110,7 @@ Every `list` action accepts:
   `delete` but not `create`/`update`, and `projects` keeps `list`/`get`/`create`. `iam.miloapis.com`/
   `billing.miloapis.com`/`services.miloapis.com` stay `list`/`get` only here too — this is never a wider door than
   the dedicated tool, whether or not the dedicated toolset is loaded. A billing kind with a dedicated tool
-  (`BillingAccount`, `Invoice`) is read from its organization here as well, resolved the same way (see "Billing"
+  (`BillingAccount`, `BillingAccountBinding`, `CreditGrant`, `Invoice`) is read from its organization here as well, resolved the same way (see "Billing"
   below): `org` is accepted for those kinds, `namespace` is ignored, and `org` on any other kind is an error. Other
   organization-level kinds aren't reachable through `resource`, which otherwise reads a project's control plane.
   Disable via `DATUM_MCP_DISABLE_TOOLSETS=resource`.
@@ -256,6 +256,13 @@ see billing gets the API's `forbidden` error.
 - `invoices` — `list` | `get`. `spec.billingAccountRef.name` is the account and `spec.period` what the invoice
   covers; `status` has `number`, `phase` (`Open`, `Paid`, `PastDue`, `Void`), `total`, `amountDue`, `dueDate` and
   `documentUri`, the hosted page to view, download or pay it.
+- `billingaccountbindings` — `list` | `get`. One binding says `spec.projectRef.name` bills to
+  `spec.billingAccountRef.name`. Re-binding a project creates a new binding: the one whose `status.phase` is `Active`
+  is in force, and `Superseded` ones are history.
+- `creditgrants` — `list` | `get`. Credit given to a billing account (`spec.amount`, `spec.reason`, `status.phase`,
+  `status.expiresAt`), drawn down by usage before anything is charged. The balance left isn't on the resource.
+
+Payment methods, entitlements, charges and arrangements have no tool here. For usage and spend, use `datumctl billing`.
 
 ## Toolsets
 Every tool outside the core set (organizations, projects, users, domains, apis, context, toolsets) belongs to an optional
@@ -263,7 +270,7 @@ toolset: `activity`, `alb`, `billing`, `compute`, `dns`, `iam`, `ipam`, `network
 `vpc`. A service's write tools share its toolset with its agent tools, so one name covers the whole service (e.g.
 `dns` is `dnszones`/`dnsrecordsets`/`dnszoneclasses` plus every `dns_*` tool and `dns-*` prompt).
 
-Only `alb`, `dns` and `network` are loaded at startup by default: 39 tools instead of the 75 with everything. The rest load
+Only `alb`, `dns` and `network` are loaded at startup by default: 44 tools instead of the 83 with everything. The rest load
 mid-session: the `toolsets` tool (`action: "load"`, `names: ["compute"]`) registers a toolset's tools, guide and prompts on
 the running server, and the client is sent `notifications/tools/list_changed` so it picks them up without a restart.
 The `toolsets` tool's description lists every toolset not loaded yet, with what it covers. In http mode one server

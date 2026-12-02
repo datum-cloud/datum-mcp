@@ -163,9 +163,12 @@ func TestCrudInputSchemasCarryOnlyTheirActionsFields(t *testing.T) {
 // an organization rather than a project: about 1.2K for the 'org' input and
 // for descriptions that say which organization is read and what the fields
 // mean. Billing isn't loaded by default, so defaultVisibleBudget is unchanged.
+//
+// Raised for billingaccountbindings and creditgrants (about 1.4K each, most of
+// it the input schema every resource tool carries), for the same reason.
 const (
-	visibleBudget = 102_000 // bytes; ~3.9 bytes/token
-	wireBudget    = 164_000
+	visibleBudget = 105_000 // bytes; ~3.9 bytes/token
+	wireBudget    = 167_000
 )
 
 func TestToolListStaysWithinBudget(t *testing.T) {

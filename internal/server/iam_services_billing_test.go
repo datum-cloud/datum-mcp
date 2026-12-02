@@ -60,8 +60,10 @@ func TestServicesResourcesRegistered(t *testing.T) {
 
 func TestBillingResourcesRegistered(t *testing.T) {
 	cases := map[string]string{
-		"billingaccounts": "BillingAccount",
-		"invoices":        "Invoice",
+		"billingaccounts":        "BillingAccount",
+		"invoices":               "Invoice",
+		"billingaccountbindings": "BillingAccountBinding",
+		"creditgrants":           "CreditGrant",
 	}
 	for tool, kind := range cases {
 		t.Run(tool, func(t *testing.T) {

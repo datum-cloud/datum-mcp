@@ -557,12 +557,24 @@ var crudResources = []crudResource{
 	// Billing (toolset "billing"), read-only: reporting, not configuration.
 	// Billing belongs to an organization: these kinds live in its control
 	// plane, in namespace organization-<org>, never in a project's "default"
-	// (where every one of these lists comes back empty).
+	// (where every one of these lists comes back empty). They are kinds
+	// billing's own viewer role (billing.miloapis.com-viewer) grants together.
+	//
+	// PaymentMethod is in that role too and has no tool here on purpose: the
+	// stored resource carries the card's billing address and its AVS/CVC check
+	// results, which billing's own assistant tools summarise away (brand,
+	// last4, expiry). It should arrive as that summary, not as the raw kind.
 	{Tool: "billingaccounts", Group: "billing.miloapis.com", Kind: "BillingAccount", OrgScoped: true, Actions: []Action{ActionList, ActionGet}, Toolset: "billing",
-		Note: "status.phase is Provisioning, Ready, Suspended or Archived, and status.conditions say what is wrong."},
+		Note: "status.phase is Provisioning, Ready, Suspended or Archived, and status.conditions say what is wrong. Which projects bill to an account is in billingaccountbindings."},
 	{Tool: "invoices", Group: "billing.miloapis.com", Kind: "Invoice", OrgScoped: true, Actions: []Action{ActionList, ActionGet}, Toolset: "billing",
 		Note: "spec.billingAccountRef.name is the account and spec.period what it covers; status has number, phase (Open, Paid, PastDue or Void), " +
 			"total, amountDue, dueDate and documentUri, the hosted page to view, download or pay it."},
+	{Tool: "billingaccountbindings", Group: "billing.miloapis.com", Kind: "BillingAccountBinding", OrgScoped: true, Actions: []Action{ActionList, ActionGet}, Toolset: "billing",
+		Note: "One binding says spec.projectRef.name bills to spec.billingAccountRef.name. Re-binding a project creates a new binding, so use the one " +
+			"whose status.phase is Active; Superseded ones are history."},
+	{Tool: "creditgrants", Group: "billing.miloapis.com", Kind: "CreditGrant", OrgScoped: true, Actions: []Action{ActionList, ActionGet}, Toolset: "billing",
+		Note: "Credit given to a billing account (spec.amount, spec.reason, status.phase, status.expiresAt), drawn down by usage before anything is charged. " +
+			"The balance left isn't on the resource."},
 }
 
 // toolsetSelection is which optional toolsets this server has.
@@ -578,7 +590,7 @@ type toolsetSelection struct {
 
 // defaultToolsets is what's loaded at startup when DATUM_MCP_ENABLE_TOOLSETS
 // is unset. Every other toolset is one 'toolsets' action=load away, so this is
-// kept small: the full set is 75 tools, and a client pays for every listed
+// kept small: the full set is 83 tools, and a client pays for every listed
 // tool in context each session whether it's called or not.
 var defaultToolsets = []string{"alb", "dns", "network"}
 

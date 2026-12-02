@@ -18,7 +18,7 @@ var toolsetSummaries = map[string]string{
 	"search":   "search for resources across the platform by kind, name and project",
 	"iam":      "roles and policy bindings",
 	"services": "services and service entitlements",
-	"billing":  "an organization's billing accounts and invoices, read-only",
+	"billing":  "an organization's billing accounts, invoices, project bindings and credit grants, read-only",
 	"resource": "the generic 'resource' tool, for kinds without a dedicated tool",
 }
 
