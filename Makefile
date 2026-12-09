@@ -5,7 +5,7 @@ DIST := dist
 GO ?= go
 CGO_ENABLED ?= 0
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS ?= -X github.com/datum-cloud/datum-mcp/internal/server.Version=$(VERSION)
+LDFLAGS ?= -X github.com/datum-cloud/datum-mcp/internal/version.Version=$(VERSION)
 
 # Optional extension for Windows targets
 EXTENSION :=

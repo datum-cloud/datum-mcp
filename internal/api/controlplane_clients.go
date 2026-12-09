@@ -77,12 +77,16 @@ func newPrefixedConfig(ctx context.Context, basePrefix string) (*rest.Config, er
 
 	return &rest.Config{
 		Host: "https://" + strings.TrimRight(apiHost, "/"),
+		// Set so client-go never falls back to its own default, which is
+		// derived from the binary's file name.
+		UserAgent: userAgent(""),
 		// WrapTransport to prefix base path
 		WrapTransport: func(rt http.RoundTripper) http.RoundTripper {
 			if rt == nil {
 				rt = http.DefaultTransport
 			}
 			rt = withResponseHeaderTimeout(rt, requestTimeout)
+			rt = &userAgentRoundTripper{next: rt}
 			// Inject auth so first request triggers EnsureAuth (opens browser if needed),
 			// then apply the project/org/user control-plane path prefix.
 			authed := &authRoundTripper{next: rt}
@@ -218,12 +222,14 @@ func newPrefixedHTTPClient(_ context.Context, basePrefix string) (*http.Client, 
 		return nil, "", err
 	}
 	cfg := &rest.Config{ // host only, transport does auth+prefix
-		Host: "https://" + strings.TrimRight(apiHost, "/"),
+		Host:      "https://" + strings.TrimRight(apiHost, "/"),
+		UserAgent: userAgent(""),
 		WrapTransport: func(rt http.RoundTripper) http.RoundTripper {
 			if rt == nil {
 				rt = http.DefaultTransport
 			}
 			rt = withResponseHeaderTimeout(rt, requestTimeout)
+			rt = &userAgentRoundTripper{next: rt}
 			// Unlike the ctrlclient.Client path, this raw *http.Client never
 			// goes through rest.Request, so it doesn't get client-go's own
 			// retry-on-429/5xx for free; add it here.

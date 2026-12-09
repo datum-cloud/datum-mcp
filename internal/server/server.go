@@ -19,6 +19,7 @@ import (
 	"github.com/datum-cloud/datum-mcp/internal/auth"
 	"github.com/datum-cloud/datum-mcp/internal/org"
 	"github.com/datum-cloud/datum-mcp/internal/project"
+	"github.com/datum-cloud/datum-mcp/internal/version"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -903,10 +904,9 @@ func toolAPIs(ctx context.Context, _ *mcp.CallToolRequest, in APIInfoInput) (*mc
 }
 
 // Version is the server's release version, reported to clients during the
-// MCP initialize handshake. It is overridden at build time via
-// -ldflags "-X .../internal/server.Version=...") so released binaries
-// report their actual tag instead of this placeholder.
-var Version = "dev"
+// MCP initialize handshake. It is stamped at build time into
+// internal/version, which is where -ldflags "-X ..." has to point.
+var Version = version.Version
 
 // NewMCPServer constructs the MCP server with all registered tools.
 func NewMCPServer() *mcp.Server {
@@ -977,9 +977,24 @@ func NewMCPServer() *mcp.Server {
 	}
 	loader.registerTool()
 	registerPrompts(s, loader.isLoaded)
-	s.AddReceivingMiddleware(loader.unknownToolMiddleware)
+	s.AddReceivingMiddleware(loader.unknownToolMiddleware, clientInfoMiddleware)
 
 	return s
+}
+
+// clientInfoMiddleware puts the calling MCP client's name and version into the
+// context, so the requests a call makes to Datum Cloud can name it in their
+// User-Agent. It travels in the context rather than a global because in http
+// mode one server answers many sessions at once.
+func clientInfoMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if ss, ok := req.GetSession().(*mcp.ServerSession); ok && ss != nil {
+			if p := ss.InitializeParams(); p != nil && p.ClientInfo != nil {
+				ctx = api.WithClientInfo(ctx, p.ClientInfo.Name, p.ClientInfo.Version)
+			}
+		}
+		return next(ctx, method, req)
+	}
 }
 
 // Run starts the server over stdio (default transport).
