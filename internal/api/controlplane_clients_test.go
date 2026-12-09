@@ -57,9 +57,15 @@ func TestNewProjectHTTPClientHasNoWholeRequestTimeout(t *testing.T) {
 		t.Errorf("expected host derived from seeded credentials, got %q", host)
 	}
 
-	prefix, ok := cli.Transport.(*prefixRoundTripper)
+	// Outermost is client-go's own User-Agent wrapper, there because the
+	// config sets UserAgent; it only fills in a missing header.
+	outer, ok := cli.Transport.(interface{ WrappedRoundTripper() http.RoundTripper })
 	if !ok {
-		t.Fatalf("expected outermost *prefixRoundTripper, got %T", cli.Transport)
+		t.Fatalf("expected client-go's User-Agent wrapper outermost, got %T", cli.Transport)
+	}
+	prefix, ok := outer.WrappedRoundTripper().(*prefixRoundTripper)
+	if !ok {
+		t.Fatalf("expected *prefixRoundTripper, got %T", outer.WrappedRoundTripper())
 	}
 	authed, ok := prefix.next.(*authRoundTripper)
 	if !ok {
@@ -69,9 +75,15 @@ func TestNewProjectHTTPClientHasNoWholeRequestTimeout(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *retryRoundTripper (raw http.Client path needs its own retry - client-go's doesn't reach here), got %T", authed.next)
 	}
-	base, ok := retried.next.(*http.Transport)
+	// Innermost of the wrappers, so nothing above it can send a request
+	// under another User-Agent.
+	ua, ok := retried.next.(*userAgentRoundTripper)
 	if !ok {
-		t.Fatalf("expected innermost *http.Transport, got %T", retried.next)
+		t.Fatalf("expected *userAgentRoundTripper, got %T", retried.next)
+	}
+	base, ok := ua.next.(*http.Transport)
+	if !ok {
+		t.Fatalf("expected innermost *http.Transport, got %T", ua.next)
 	}
 	if base.ResponseHeaderTimeout != requestTimeout {
 		t.Errorf("expected ResponseHeaderTimeout %v, got %v", requestTimeout, base.ResponseHeaderTimeout)

@@ -1,12 +1,15 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/datum-cloud/datum-mcp/internal/auth"
+	"github.com/datum-cloud/datum-mcp/internal/version"
 )
 
 // prefixRoundTripper injects a base path prefix into all requests.
@@ -60,6 +63,78 @@ func (a *authRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	return resp, nil
+}
+
+// userAgentRoundTripper sets User-Agent on every request, replacing whatever
+// is already there. Datum Cloud attributes a change to the client that made
+// it from this header alone, so it has to say datum-mcp whichever library
+// built the request: the ALB access-log reader sets its own, and client-go's
+// default is derived from the binary's file name.
+type userAgentRoundTripper struct{ next http.RoundTripper }
+
+func (u *userAgentRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	next := u.next
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	r2 := r.Clone(r.Context())
+	if r2.Header == nil {
+		r2.Header = http.Header{}
+	}
+	r2.Header.Set("User-Agent", userAgent(clientInfoFrom(r.Context())))
+	return next.RoundTrip(r2)
+}
+
+// userAgent is "datum-mcp/<version> (<os>/<arch>)", with "; client=<client>"
+// added inside the comment when the calling MCP client is known.
+func userAgent(client string) string {
+	v := userAgentToken(version.Version)
+	if v == "" {
+		v = "unknown"
+	}
+	comment := runtime.GOOS + "/" + runtime.GOARCH
+	if client != "" {
+		comment += "; client=" + client
+	}
+	return "datum-mcp/" + v + " (" + comment + ")"
+}
+
+type clientInfoKey struct{}
+
+// WithClientInfo returns ctx carrying the name and version of the MCP client
+// a tool call came from, for the User-Agent of the requests made with it. Both
+// are the client's own claims, so they're reduced to what's safe to put in a
+// header; with no usable name, ctx is returned as it was.
+func WithClientInfo(ctx context.Context, name, ver string) context.Context {
+	client := userAgentToken(name)
+	if client == "" {
+		return ctx
+	}
+	if v := userAgentToken(ver); v != "" {
+		client += "/" + v
+	}
+	return context.WithValue(ctx, clientInfoKey{}, client)
+}
+
+func clientInfoFrom(ctx context.Context) string {
+	client, _ := ctx.Value(clientInfoKey{}).(string)
+	return client
+}
+
+// userAgentToken drops everything but [A-Za-z0-9._-] from s and keeps at most
+// 64 characters, so a value can't break out of its place in the header.
+func userAgentToken(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			return r
+		}
+		return -1
+	}, s)
+	if len(s) > 64 {
+		s = s[:64]
+	}
+	return s
 }
 
 // shouldRetryWithFreshLogin reports whether a response status means "this
